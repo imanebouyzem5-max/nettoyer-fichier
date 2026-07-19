@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nettoyeur de Fichiers</title>
+<style>
+  :root{
+    --bg:#12141c; --panel:#181b26; --border:#262a3a;
+    --text:#e7e9f3; --dim:#8b8fa3; --mint:#7ee2b8; --amber:#f2b84b; --red:#f0666e;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; font-family:'Segoe UI',Arial,sans-serif; background:var(--bg); color:var(--text);
+    padding:40px 20px;
+  }
+  .container{max-width:760px; margin:0 auto;}
+  h1{font-size:26px; margin-bottom:6px;}
+  .subtitle{color:var(--dim); margin-bottom:32px; font-size:14px;}
+  .card{
+    background:var(--panel); border:1px solid var(--border); border-radius:12px;
+    padding:24px; margin-bottom:20px;
+  }
+  .card h2{font-size:16px; margin-bottom:12px;}
+  button{
+    background:var(--mint); color:#12141c; border:none; padding:12px 20px;
+    border-radius:8px; font-weight:600; cursor:pointer; font-size:14px;
+  }
+  button:hover{filter:brightness(1.1);}
+  button:disabled{opacity:.4; cursor:not-allowed;}
+  button.secondary{background:transparent; border:1px solid var(--border); color:var(--text);}
+  input[type=text]{
+    width:100%; padding:10px; border-radius:8px; border:1px solid var(--border);
+    background:#0e1017; color:var(--text); margin-bottom:10px; font-family:monospace;
+  }
+  .file-row{
+    display:flex; justify-content:space-between; align-items:center;
+    padding:8px 0; border-bottom:1px solid var(--border); font-size:13px;
+  }
+  .file-row:last-child{border-bottom:none;}
+  .file-name{font-family:monospace; color:var(--text);}
+  .badge{font-size:11px; padding:3px 8px; border-radius:6px; font-family:monospace;}
+  .badge.empty{background:rgba(240,102,110,.15); color:var(--red);}
+  .badge.clean{background:rgba(126,226,184,.15); color:var(--mint);}
+  .badge.infected{background:rgba(240,102,110,.15); color:var(--red);}
+  .badge.unknown{background:rgba(242,184,75,.15); color:var(--amber);}
+  .badge.checking{background:rgba(139,143,163,.15); color:var(--dim);}
+  .empty-state{color:var(--dim); font-size:13px; text-align:center; padding:20px;}
+  .note{font-size:12px; color:var(--dim); margin-top:10px; line-height:1.6;}
+  .stats{display:flex; gap:16px; margin-top:14px; flex-wrap:wrap;}
+  .stat{font-size:12px; color:var(--dim);}
+  .stat b{color:var(--text); font-size:15px; display:block;}
+  .actions{display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;}
+  .browser-warning{
+    background:rgba(242,184,75,.1); border:1px solid rgba(242,184,75,.3);
+    border-radius:8px; padding:12px; font-size:13px; color:var(--amber); margin-bottom:20px;
+    display:none;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>🧹 Nettoyeur de Fichiers</h1>
+  <p class="subtitle">Détecte les fichiers vides et vérifie les autres avec VirusTotal — tout se passe dans votre navigateur.</p>
+
+  <div class="browser-warning" id="browserWarning">
+    ⚠️ Votre navigateur ne supporte pas la sélection de dossier avec suppression (File System Access API).
+    Utilisez <b>Chrome</b> ou <b>Edge</b> pour la suppression automatique des fichiers vides.
+    La détection et l'analyse VirusTotal fonctionnent partout.
+  </div>
+
+  <div class="card">
+    <h2>1. Choisir un dossier</h2>
+    <button id="pickFolder">📁 Sélectionner un dossier</button>
+    <p class="note" id="folderStatus">Aucun dossier sélectionné.</p>
+  </div>
+
+  <div class="card" id="resultsCard" style="display:none;">
+    <h2>2. Fichiers vides détectés</h2>
+    <div id="emptyList"><p class="empty-state">—</p></div>
+    <div class="actions">
+      <button id="deleteEmpty" class="secondary" disabled>🗑️ Supprimer les fichiers vides</button>
+    </div>
+  </div>
+
+  <div class="card" id="vtCard" style="display:none;">
+    <h2>3. Vérification VirusTotal (optionnel)</h2>
+    <input type="text" id="apiKey" placeholder="Votre clé API VirusTotal (jamais envoyée ailleurs)">
+    <button id="startScan">🔍 Lancer la vérification</button>
+    <div class="stats">
+      <div class="stat"><b id="statClean">0</b>Propres</div>
+      <div class="stat"><b id="statInfected">0</b>Infectés</div>
+      <div class="stat"><b id="statUnknown">0</b>Inconnus</div>
+    </div>
+    <div id="vtList" style="margin-top:14px;"></div>
+    <p class="note">
+      ⚠️ VirusTotal peut bloquer les requêtes directes depuis un navigateur (CORS). Si la vérification
+      échoue pour tous les fichiers, utilisez la version Python de cet outil (voir le
+      <a href="https://github.com/imanebouyzem5-max/nettoyeur_fichiers" style="color:var(--mint)">script complet</a>),
+      qui n'a pas cette limitation. La détection des fichiers vides ci-dessus, elle, fonctionne toujours à 100%.
+    </p>
+  </div>
+</div>
+
+<script>
+/**
+ * Nettoyeur de fichiers - version web (client-side only).
+ * Utilise l'API File System Access (Chrome/Edge) pour lire ET supprimer des fichiers.
+ */
+class FolderScanner {
+  constructor() {
+    this.dirHandle = null;
+    this.allFiles = [];   // {name, handle, size, path}
+    this.emptyFiles = [];
+  }
+
+  supportsDirectoryPicker() {
+    return "showDirectoryPicker" in window;
+  }
+
+  async pickFolder() {
+    this.dirHandle = await window.showDirectoryPicker();
+    this.allFiles = [];
+    await this.walk(this.dirHandle, "");
+    this.emptyFiles = this.allFiles.filter(f => f.size === 0);
+    return this.allFiles;
+  }
+
+  async walk(dirHandle, path) {
+    for await (const [name, handle] of dirHandle.entries()) {
+      const fullPath = path ? `${path}/${name}` : name;
+      if (handle.kind === "file") {
+        const file = await handle.getFile();
+        this.allFiles.push({ name, handle, size: file.size, path: fullPath, fileObj: file });
+      } else if (handle.kind === "directory") {
+        await this.walk(handle, fullPath);
+      }
+    }
+  }
+
+  async deleteEmptyFiles() {
+    let deleted = 0;
+    for (const f of this.emptyFiles) {
+      try {
+        const parentPath = f.path.split("/").slice(0, -1);
+        let parentHandle = this.dirHandle;
+        for (const part of parentPath) {
+          parentHandle = await parentHandle.getDirectoryHandle(part);
+        }
+        await parentHandle.removeEntry(f.name);
+        deleted++;
+      } catch (e) {
+        console.error("Erreur suppression", f.path, e);
+      }
+    }
+    return deleted;
+  }
+}
+
+class HashChecker {
+  async sha256(file) {
+    const buffer = await file.arrayBuffer();
+    const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(hashBuffer))
+      .map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+}
+
+class VirusTotalClient {
+  constructor(apiKey) {
+    this.apiKey = apiKey;
+  }
+
+  async checkHash(hash) {
+    try {
+      const res = await fetch(`https://www.virustotal.com/api/v3/files/${hash}`, {
+        headers: { "x-apikey": this.apiKey }
+      });
+      if (res.status === 404) return "unknown";
+      if (!res.ok) return "error";
+      const data = await res.json();
+      const stats = data.data.attributes.last_analysis_stats;
+      return (stats.malicious + stats.suspicious) > 0 ? "infected" : "clean";
+    } catch (e) {
+      return "error";
+    }
+  }
+}
+
+// ---- App wiring ----
+const scanner = new FolderScanner();
+const hasher = new HashChecker();
+
+if (!scanner.supportsDirectoryPicker()) {
+  document.getElementById("browserWarning").style.display = "block";
+}
+
+document.getElementById("pickFolder").addEventListener("click", async () => {
+  try {
+    const files = await scanner.pickFolder();
+    document.getElementById("folderStatus").textContent =
+      `${files.length} fichier(s) trouvé(s), dont ${scanner.emptyFiles.length} vide(s).`;
+    renderEmptyList();
+    document.getElementById("resultsCard").style.display = "block";
+    document.getElementById("vtCard").style.display = "block";
+    document.getElementById("deleteEmpty").disabled = scanner.emptyFiles.length === 0;
+  } catch (e) {
+    if (e.name !== "AbortError") {
+      document.getElementById("folderStatus").textContent =
+        "Erreur : sélection de dossier non supportée sur ce navigateur. Essayez Chrome ou Edge.";
+    }
+  }
+});
+
+function renderEmptyList() {
+  const container = document.getElementById("emptyList");
+  if (scanner.emptyFiles.length === 0) {
+    container.innerHTML = '<p class="empty-state">Aucun fichier vide 🎉</p>';
+    return;
+  }
+  container.innerHTML = scanner.emptyFiles.map(f => `
+    <div class="file-row">
+      <span class="file-name">${f.path}</span>
+      <span class="badge empty">vide</span>
+    </div>
+  `).join("");
+}
+
+document.getElementById("deleteEmpty").addEventListener("click", async () => {
+  const btn = document.getElementById("deleteEmpty");
+  btn.disabled = true;
+  btn.textContent = "Suppression...";
+  const count = await scanner.deleteEmptyFiles();
+  btn.textContent = `✅ ${count} fichier(s) supprimé(s)`;
+  scanner.emptyFiles = [];
+  renderEmptyList();
+});
+
+document.getElementById("startScan").addEventListener("click", async () => {
+  const apiKey = document.getElementById("apiKey").value.trim();
+  if (!apiKey) {
+    alert("Entrez votre clé API VirusTotal (gratuite sur virustotal.com).");
+    return;
+  }
+  const vt = new VirusTotalClient(apiKey);
+  const list = document.getElementById("vtList");
+  const nonEmpty = scanner.allFiles.filter(f => f.size > 0);
+  let clean = 0, infected = 0, unknown = 0;
+
+  list.innerHTML = nonEmpty.map(f => `
+    <div class="file-row" id="row-${cssEscape(f.path)}">
+      <span class="file-name">${f.path}</span>
+      <span class="badge checking">analyse...</span>
+    </div>
+  `).join("");
+
+  for (const f of nonEmpty) {
+    const hash = await hasher.sha256(f.fileObj);
+    const status = await vt.checkHash(hash);
+    const row = document.getElementById(`row-${cssEscape(f.path)}`);
+    const badge = row.querySelector(".badge");
+    if (status === "clean") { badge.className = "badge clean"; badge.textContent = "propre"; clean++; }
+    else if (status === "infected") { badge.className = "badge infected"; badge.textContent = "⚠ infecté"; infected++; }
+    else { badge.className = "badge unknown"; badge.textContent = "inconnu"; unknown++; }
+
+    document.getElementById("statClean").textContent = clean;
+    document.getElementById("statInfected").textContent = infected;
+    document.getElementById("statUnknown").textContent = unknown;
+
+    await new Promise(r => setTimeout(r, 15000)); // respecte la limite API gratuite (4/min)
+  }
+});
+
+function cssEscape(str) {
+  return str.replace(/[^a-zA-Z0-9]/g, "_");
+}
+</script>
+</body>
+</html>
